@@ -1,0 +1,14 @@
+{
+  "name": "modelrec-api-console",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "本地模荐 API 调试台",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
