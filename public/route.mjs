@@ -252,12 +252,23 @@ export function buildBody({ model, prompt, endpointType, params = {} }) {
   }
 
   if (endpointType === 'audio-speech') {
+    // new-api copies OpenAI response_format into both MiniMax fields:
+    // audio_setting.format (mp3/pcm/flac/wav) and output_format (url/hex).
+    // One value cannot satisfy both, so leave response_format out and set them in metadata.
     return {
       model: name,
       input: prompt,
       voice: params.voice || 'Chinese (Mandarin)_News_Anchor',
-      response_format: 'url',
       speed: params.speed,
+      metadata: {
+        output_format: 'url',
+        audio_setting: {
+          format: 'mp3',
+          sample_rate: 32000,
+          bitrate: 128000,
+          channel: 1,
+        },
+      },
     };
   }
 
