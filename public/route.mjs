@@ -14,7 +14,7 @@ export const TABS = [
   {
     id: 'video',
     title: '视频生成',
-    panel: 'chat',
+    panel: 'video',
     test: (model) => model.category_l2 === '视频生成',
   },
   {
@@ -98,29 +98,69 @@ export const FEATURED = [
   ['Wafer', ['doubao-seedream-5-0-pro-260628']],
 ];
 
+const FEATURED_NAMES = new Set(FEATURED.flatMap(([, names]) => names));
+
+const CATEGORY_ORDER = [
+  '文本对话',
+  '图像生成',
+  '视频生成',
+  '语音合成',
+  '图片理解',
+  '翻译',
+  '结构化抽取',
+  '向量',
+  '重排',
+  '其他',
+];
+
+export function modelCategory(model) {
+  const l2 = model.category_l2 || '';
+  if (l2 === '视频生成') return '视频生成';
+  if (l2 === '图像生成' || l2 === '图片生成') return '图像生成';
+  if (l2 === '语音合成') return '语音合成';
+  if (l2 === '图片理解') return '图片理解';
+  if (l2 === '翻译模型') return '翻译';
+  if (l2 === '结构化抽取') return '结构化抽取';
+  if (l2 === '通用对话' || l2 === '代码智能') return '文本对话';
+
+  const name = (model.model_name || '').toLowerCase();
+  const endpoints = model.supported_endpoint_types || [];
+  if (endpoints.includes('embeddings') || name.includes('embedding')) return '向量';
+  if (endpoints.includes('jina-rerank') || name.includes('rerank')) return '重排';
+  if (name.includes('seedance')) return '视频生成';
+  if (name.includes('seedream')) return '图像生成';
+  if (name.includes('vision') || name.includes('-vl') || name.includes('vl-')) return '图片理解';
+  if (endpoints.includes('openai')) return '文本对话';
+  return '其他';
+}
+
+export function isFeaturedModel(model) {
+  return FEATURED_NAMES.has(model.model_name);
+}
+
 export function pickerGroups(models) {
   const byName = new Map(models.map((model) => [model.model_name, model]));
-  const featured = [];
   for (const [, names] of FEATURED) {
     for (const name of names) {
-      const model = byName.get(name);
-      if (!model) throw new Error(`目录中没有常用模型 ${name}`);
-      featured.push(model);
+      if (!byName.has(name)) throw new Error(`目录中没有常用模型 ${name}`);
     }
   }
-  const featuredNames = new Set(featured.map((model) => model.model_name));
-  const plaza = new Map();
+  const buckets = new Map(CATEGORY_ORDER.map((label) => [label, []]));
   for (const model of models) {
-    if (featuredNames.has(model.model_name)) continue;
-    const vendor = model.vendor_name || '未标明';
-    if (!plaza.has(vendor)) plaza.set(vendor, []);
-    plaza.get(vendor).push(model);
+    buckets.get(modelCategory(model)).push(model);
   }
-  for (const list of plaza.values()) {
-    list.sort((a, b) => a.model_name.localeCompare(b.model_name, 'en'));
+  const categoryGroups = [];
+  for (const label of CATEGORY_ORDER) {
+    const list = buckets.get(label);
+    list.sort((a, b) => {
+      const af = isFeaturedModel(a) ? 0 : 1;
+      const bf = isFeaturedModel(b) ? 0 : 1;
+      if (af !== bf) return af - bf;
+      return a.model_name.localeCompare(b.model_name, 'en');
+    });
+    if (list.length) categoryGroups.push([label, list]);
   }
-  const plazaGroups = [...plaza.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh'));
-  return { featured, plazaGroups };
+  return { categoryGroups };
 }
 
 export function groupModels(models) {
@@ -139,7 +179,32 @@ export function groupModels(models) {
   });
 }
 
+const PIXEL_SIZE = {
+  '1:1': '1024*1024',
+  '3:2': '1536*1024',
+  '2:3': '1024*1536',
+  '4:3': '1280*960',
+  '3:4': '960*1280',
+  '16:9': '1280*720',
+  '9:16': '720*1280',
+  '21:9': '1344*576',
+};
+
+export function pixelSize(size) {
+  const raw = String(size || '').trim();
+  if (!raw) return '';
+  if (/^\d+\*\d+$/.test(raw)) return raw;
+  return PIXEL_SIZE[raw] || '';
+}
+
 export function endpointFor(model, endpoints) {
+  const category = modelCategory(model);
+  if (category === '视频生成') {
+    return { type: 'video-generation', method: 'POST', path: '/v1/video/generations' };
+  }
+  if (category === '语音合成') {
+    return { type: 'audio-speech', method: 'POST', path: '/v1/audio/speech' };
+  }
   const type = model.supported_endpoint_types?.[0];
   const spec = type ? endpoints?.[type] : null;
   if (!type || !spec?.path || !spec?.method) {
@@ -174,13 +239,26 @@ export function buildBody({ model, prompt, endpointType, params = {} }) {
 
   if (endpointType === 'image-generation') {
     const body = { model: name, prompt };
-    if (params.includeImageControls) {
-      if (params.size) body.size = params.size;
-      if (params.steps != null) body.num_inference_steps = params.steps;
-      if (params.seed) body.seed = params.seed;
-      if (params.negativePrompt) body.negative_prompt = params.negativePrompt;
-    }
+    const size = pixelSize(params.size);
+    if (size) body.size = size;
     return body;
+  }
+
+  if (endpointType === 'video-generation') {
+    const body = { model: name, prompt };
+    const images = Array.isArray(params.images) ? params.images : [];
+    if (images[0]) body.image = images[0];
+    return body;
+  }
+
+  if (endpointType === 'audio-speech') {
+    return {
+      model: name,
+      input: prompt,
+      voice: params.voice || 'Chinese (Mandarin)_News_Anchor',
+      response_format: 'url',
+      speed: params.speed,
+    };
   }
 
   if (endpointType === 'embeddings') {
@@ -200,7 +278,7 @@ export function buildBody({ model, prompt, endpointType, params = {} }) {
       model: name,
       text: prompt,
       voice_setting: {
-        voice_id: params.voice || 'alex',
+        voice_id: params.voice || 'Chinese (Mandarin)_News_Anchor',
         speed: params.speed,
       },
       volume_gain_db: params.volumeGainDb,
@@ -212,7 +290,7 @@ export function buildBody({ model, prompt, endpointType, params = {} }) {
       model: name,
       input: { text: prompt },
       parameters: {
-        voice: params.voice || 'alex',
+        voice: params.voice || 'Chinese (Mandarin)_News_Anchor',
         speed: params.speed,
         volume_gain_db: params.volumeGainDb,
       },

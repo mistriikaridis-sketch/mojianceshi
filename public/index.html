@@ -50,13 +50,6 @@
           <button type="button" data-mode="image" aria-pressed="false">图像生成</button>
           <button type="button" data-mode="video" aria-pressed="false">视频生成</button>
           <button type="button" data-mode="speech" aria-pressed="false">语音合成</button>
-          <p class="nav-label">其他目录</p>
-          <button type="button" data-mode="vision" aria-pressed="false">图片理解</button>
-          <button type="button" data-mode="translate" aria-pressed="false">翻译</button>
-          <button type="button" data-mode="extract" aria-pressed="false">结构化抽取</button>
-          <button type="button" data-mode="embed" aria-pressed="false">向量</button>
-          <button type="button" data-mode="rerank" aria-pressed="false">重排</button>
-          <button type="button" data-mode="other" aria-pressed="false">其他</button>
         </nav>
 
         <div id="panel-chat">
@@ -110,8 +103,6 @@
               <option value="high" selected>high</option>
             </select>
           </div>
-          <div id="compare-wrap"></div>
-          <button type="button" id="add-compare" class="text-button compare-button">添加对比模型</button>
         </div>
 
         <div id="panel-image" hidden>
@@ -128,26 +119,11 @@
               <button type="button" class="size" data-size="21:9" aria-pressed="false">21:9</button>
             </div>
           </div>
-          <div class="param">
-            <div class="param-line">
-              <label for="steps">Inference Steps</label>
-              <input id="steps" class="num" type="number" min="1" max="100" step="1" value="40" />
-            </div>
-            <input class="slider" type="range" min="1" max="100" step="1" value="40" data-bind="steps" />
-          </div>
-          <div class="param">
-            <div class="param-line">
-              <label for="seed">Seed</label>
-              <span class="seed-row">
-                <input id="seed" class="line seed" type="text" spellcheck="false" autocomplete="off" />
-                <button type="button" id="random-seed" class="text-button">随机</button>
-              </span>
-            </div>
-          </div>
-          <div class="param">
-            <label for="negative">Negative Prompt</label>
-            <textarea id="negative" rows="3" spellcheck="false"></textarea>
-          </div>
+        </div>
+
+
+        <div id="panel-video" hidden>
+          <p class="field-note">视频接口是 POST /v1/video/generations，请求带模型和提示词。需要参考图时，在下方附上一张图片。</p>
         </div>
 
         <div id="panel-speech" hidden>
@@ -159,15 +135,15 @@
             <input class="slider" type="range" min="0.5" max="2" step="0.1" value="1" data-bind="speed" />
           </div>
           <div class="param">
-            <div class="param-line">
-              <label for="gain">音量增益 (dB)</label>
-              <input id="gain" class="num" type="number" min="-12" max="12" step="1" value="0" />
-            </div>
-            <input class="slider" type="range" min="-12" max="12" step="1" value="0" data-bind="gain" />
-          </div>
-          <div class="param">
             <label for="voice">音色</label>
-            <input id="voice" class="line" type="text" value="alex" spellcheck="false" autocomplete="off" />
+            <select id="voice">
+              <option value="Chinese (Mandarin)_News_Anchor" selected>新闻女声 Chinese (Mandarin)_News_Anchor</option>
+              <option value="Chinese (Mandarin)_Gentle_Youth">温柔青年 Chinese (Mandarin)_Gentle_Youth</option>
+              <option value="Chinese (Mandarin)_Male_Announcer">男播音 Chinese (Mandarin)_Male_Announcer</option>
+              <option value="Chinese (Mandarin)_Sweet_Lady">甜美女声 Chinese (Mandarin)_Sweet_Lady</option>
+              <option value="Chinese (Mandarin)_Mature_Woman">成熟女声 Chinese (Mandarin)_Mature_Woman</option>
+              <option value="Chinese (Mandarin)_Warm_Girl">温暖女声 Chinese (Mandarin)_Warm_Girl</option>
+            </select>
           </div>
         </div>
 
@@ -185,6 +161,7 @@
           <p class="notice">在线体验将按照用量产生费用，详见 模型详情</p>
         </header>
         <section id="canvas" class="canvas" aria-live="polite"></section>
+        <p id="response-time" class="response-time" hidden></p>
         <details id="inspector" class="inspector">
           <summary>原始响应</summary>
           <div class="inspector-body">
