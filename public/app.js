@@ -1,4 +1,4 @@
-import { buildBody, defaultModelName, endpointFor, pickerGroups, TABS } from './route.mjs';
+import { buildBody, defaultModelName, endpointFor, isFeaturedModel, modelCategory, pickerGroups, TABS } from './route.mjs';
 import {
   LOADING_MESSAGE,
   presentResult,
@@ -34,11 +34,7 @@ const fields = {
   frequency: document.querySelector('#frequency'),
   thinking: document.querySelector('#thinking'),
   reasoning: document.querySelector('#reasoning'),
-  steps: document.querySelector('#steps'),
-  seed: document.querySelector('#seed'),
-  negative: document.querySelector('#negative'),
   speed: document.querySelector('#speed'),
-  gain: document.querySelector('#gain'),
   voice: document.querySelector('#voice'),
   documents: document.querySelector('#documents'),
   prompt: document.querySelector('#prompt'),
@@ -58,19 +54,19 @@ const ui = {
   inspector: document.querySelector('#inspector'),
   status: document.querySelector('#status-value'),
   elapsed: document.querySelector('#elapsed-value'),
+  responseTime: document.querySelector('#response-time'),
   requestLine: document.querySelector('#request-line'),
   requestBody: document.querySelector('#request-body'),
   responseHeaders: document.querySelector('#response-headers'),
   responseBody: document.querySelector('#response-body'),
   toggleKey: document.querySelector('#toggle-key'),
-  addCompare: document.querySelector('#add-compare'),
-  compareWrap: document.querySelector('#compare-wrap'),
 };
 
 const panels = {
   chat: document.querySelector('#panel-chat'),
   image: document.querySelector('#panel-image'),
   speech: document.querySelector('#panel-speech'),
+  video: document.querySelector('#panel-video'),
   embed: null,
   rerank: document.querySelector('#panel-rerank'),
 };
@@ -90,15 +86,11 @@ function currentTab() {
 }
 
 function fillModels(selected) {
-  const { featured, plazaGroups } = pickerGroups(catalog.models);
+  const { categoryGroups } = pickerGroups(catalog.models);
   fields.model.replaceChildren();
-  const common = document.createElement('optgroup');
-  common.label = '常用';
-  for (const model of featured) common.appendChild(modelOption(model));
-  fields.model.appendChild(common);
-  for (const [vendor, list] of plazaGroups) {
+  for (const [category, list] of categoryGroups) {
     const group = document.createElement('optgroup');
-    group.label = `模型广场 · ${vendor}`;
+    group.label = category;
     for (const model of list) group.appendChild(modelOption(model));
     fields.model.appendChild(group);
   }
@@ -111,7 +103,7 @@ function fillModels(selected) {
 function modelOption(model) {
   const option = document.createElement('option');
   option.value = model.model_name;
-  option.textContent = model.model_name;
+  option.textContent = isFeaturedModel(model) ? `${model.model_name}（常用）` : model.model_name;
   const type = model.supported_endpoint_types?.[0] || '';
   option.title = `${model.vendor_name || '未标明'} · ${type}`;
   return option;
@@ -125,10 +117,35 @@ function refillCompare() {
   empty.value = '';
   empty.textContent = '不对比';
   compareSelect.appendChild(empty);
-  for (const option of fields.model.options) {
-    compareSelect.appendChild(option.cloneNode(true));
+  for (const child of fields.model.children) {
+    compareSelect.appendChild(child.cloneNode(true));
   }
   compareSelect.value = [...compareSelect.options].some((option) => option.value === current) ? current : '';
+}
+
+
+const MINIMAX_VOICES = new Set([
+  'Chinese (Mandarin)_News_Anchor',
+  'Chinese (Mandarin)_Gentle_Youth',
+  'Chinese (Mandarin)_Male_Announcer',
+  'Chinese (Mandarin)_Sweet_Lady',
+  'Chinese (Mandarin)_Mature_Woman',
+  'Chinese (Mandarin)_Warm_Girl',
+]);
+const DEFAULT_VOICE = 'Chinese (Mandarin)_News_Anchor';
+
+function usableVoice(voice) {
+  const value = String(voice || '').trim();
+  if (MINIMAX_VOICES.has(value)) return value;
+  return DEFAULT_VOICE;
+}
+
+function presentationMode(model) {
+  const category = modelCategory(model);
+  if (category === '图像生成') return 'image';
+  if (category === '视频生成') return 'video';
+  if (category === '语音合成') return 'speech';
+  return 'chat';
 }
 
 function readParams() {
@@ -141,14 +158,9 @@ function readParams() {
     frequencyPenalty: Number(fields.frequency.value),
     reasoningEffort: fields.reasoning.value,
     enableThinking: fields.thinking.value === 'true',
-    includeImageControls: currentTab().panel === 'image',
     size,
-    steps: Number(fields.steps.value),
-    seed: fields.seed.value.trim(),
-    negativePrompt: fields.negative.value.trim(),
-    voice: fields.voice.value.trim() || 'alex',
+    voice: usableVoice(fields.voice.value),
     speed: Number(fields.speed.value),
-    volumeGainDb: Number(fields.gain.value),
     documents: fields.documents.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
     images: attachments.map((item) => item.dataUrl),
   };
@@ -165,7 +177,6 @@ function applyMode(next) {
   for (const [name, panel] of Object.entries(panels)) {
     if (panel) panel.hidden = name !== tab.panel;
   }
-  ui.addCompare.hidden = mode !== 'chat' && mode !== 'video';
   const fallback = defaultModelName(mode, catalog.models);
   fillModels(chosen[mode] || fallback);
   fields.prompt.placeholder = CHIPS[mode]
@@ -190,7 +201,7 @@ function updateRoute() {
   try {
     const endpoint = endpointFor(model, catalog.supported_endpoint);
     ui.route.textContent = `${endpoint.method} ${endpoint.path}`;
-    ui.attach.hidden = endpoint.type !== 'openai';
+    ui.attach.hidden = endpoint.type !== 'openai' && endpoint.type !== 'video-generation';
   } catch (error) {
     ui.route.textContent = error.message;
     ui.attach.hidden = true;
@@ -219,15 +230,47 @@ function fitPrompt() {
   fields.prompt.style.height = `${Math.min(fields.prompt.scrollHeight, 140)}px`;
 }
 
+let loadingTimer = 0;
+
+function stopLoadingTimer() {
+  if (loadingTimer) {
+    clearInterval(loadingTimer);
+    loadingTimer = 0;
+  }
+}
+
+function formatResponseTime(ms) {
+  const value = Math.max(0, Number(ms) || 0);
+  if (value < 1000) return `${Math.round(value)} ms`;
+  return `${(value / 1000).toFixed(1)} 秒`;
+}
+
+function setResponseTime(text, visible = true) {
+  if (!ui.responseTime) return;
+  ui.responseTime.hidden = !visible;
+  ui.responseTime.textContent = text;
+}
+
 function showLoading() {
+  stopLoadingTimer();
   ui.canvas.replaceChildren();
   const line = document.createElement('p');
   line.className = 'loading';
-  line.textContent = LOADING_MESSAGE;
+  const started = performance.now();
+  const paint = () => {
+    const seconds = (performance.now() - started) / 1000;
+    const progress = line.dataset.progress ? `，${line.dataset.progress}` : '';
+    const text = `${LOADING_MESSAGE} ${seconds.toFixed(1)} 秒${progress}`;
+    line.textContent = text;
+    setResponseTime(`响应时间 ${seconds.toFixed(1)} 秒`);
+  };
+  paint();
+  loadingTimer = setInterval(paint, 100);
   ui.canvas.appendChild(line);
 }
 
 function showPresentation(items) {
+  stopLoadingTimer();
   ui.canvas.replaceChildren();
   for (const item of items) {
     const block = document.createElement('div');
@@ -291,6 +334,81 @@ function previewBody(body) {
   return JSON.stringify(clone, null, 2);
 }
 
+async function forwardCall({ method, path, body }) {
+  const apiKey = fields.apiKey.value.trim();
+  const response = await fetch('/api/forward', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      baseUrl: fields.baseUrl.value,
+      apiKey,
+      method,
+      path,
+      headers: 'Content-Type: application/json',
+      body: body == null ? '' : JSON.stringify(body),
+    }),
+  });
+  return response.json().catch(() => null);
+}
+
+function videoTaskId(data) {
+  if (!data || data.ok === false || Number(data.status) >= 400) return '';
+  try {
+    const parsed = JSON.parse(data.body || '');
+    const id = parsed.task_id || parsed.id || parsed?.data?.task_id || parsed?.output?.task_id;
+    return typeof id === 'string' ? id : '';
+  } catch {
+    return '';
+  }
+}
+
+function videoReady(data) {
+  if (!data || data.ok === false) return false;
+  if (data.binary && String(data.mediaType || '').startsWith('video/')) return true;
+  try {
+    const parsed = JSON.parse(data.body || '');
+    const status = String(parsed.status || parsed?.data?.status || parsed?.output?.task_status || '').toLowerCase();
+    if (['failed', 'error', 'cancelled', 'canceled'].includes(status)) return true;
+    const blob = JSON.stringify(parsed);
+    return /https?:\/\/[^"\s]+\.(mp4|webm|mov)/i.test(blob) || /"video_url"\s*:\s*"https?:/i.test(blob);
+  } catch {
+    return false;
+  }
+}
+
+function videoProgressText(data) {
+  try {
+    const parsed = JSON.parse(data?.body || '');
+    const progress = parsed?.data?.progress || parsed?.progress || '';
+    const status = parsed?.data?.status || parsed?.status || parsed?.data?.data?.output?.task_status || '';
+    const bits = [];
+    if (status) bits.push(String(status));
+    if (progress) bits.push(String(progress));
+    return bits.join(' ');
+  } catch {
+    return '';
+  }
+}
+
+async function pollVideoTask(taskId) {
+  const path = `/v1/video/generations/${encodeURIComponent(taskId)}`;
+  let latest = null;
+  const deadline = Date.now() + 8 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    latest = await forwardCall({ method: 'GET', path });
+    const progress = videoProgressText(latest);
+    if (progress) {
+      const line = ui.canvas.querySelector('.loading');
+      if (line && !line.textContent.includes(progress)) {
+        line.dataset.progress = progress;
+      }
+    }
+    if (videoReady(latest)) return latest;
+  }
+  return latest;
+}
+
 async function callModel(model, prompt) {
   const endpoint = endpointFor(model, catalog.supported_endpoint);
   const body = buildBody({
@@ -299,20 +417,14 @@ async function callModel(model, prompt) {
     endpointType: endpoint.type,
     params: readParams(),
   });
-  const apiKey = fields.apiKey.value.trim();
-  const response = await fetch('/api/forward', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      baseUrl: fields.baseUrl.value,
-      apiKey,
-      method: endpoint.method,
-      path: endpoint.path,
-      headers: 'Content-Type: application/json',
-      body: JSON.stringify(body),
-    }),
-  });
-  const data = await response.json().catch(() => null);
+  let data = await forwardCall({ method: endpoint.method, path: endpoint.path, body });
+  if (endpoint.type === 'video-generation') {
+    const taskId = videoTaskId(data);
+    if (taskId && !videoReady(data)) {
+      const polled = await pollVideoTask(taskId);
+      if (polled) data = polled;
+    }
+  }
   return { endpoint, body, data };
 }
 
@@ -342,44 +454,42 @@ async function sendPrompt(event) {
   showLoading();
   const started = performance.now();
   try {
-    const jobs = [{ model, title: '' }];
-    if (compareSelect?.value) {
-      const extra = catalog.models.find((item) => item.model_name === compareSelect.value);
-      if (extra) jobs.push({ model: extra, title: extra.model_name });
-      jobs[0].title = model.model_name;
+    const last = await callModel(model, prompt);
+    let presentation = presentResult(presentationMode(model), last.data || { ok: false, error: '调试台没有返回可读取的内容' });
+    if (presentationMode(model) === 'video' && presentation.kind === 'error') {
+      const progress = videoProgressText(last.data);
+      if (/in_progress|running|queued|pending/i.test(progress)) {
+        presentation = { kind: 'error', text: `视频还在生成中（${progress}），这次查询结束时还没有视频地址。` };
+      }
     }
-    const results = [];
-    let last = null;
-    for (const job of jobs) {
-      last = await callModel(job.model, prompt);
-      results.push({
-        title: job.title,
-        presentation: presentResult(mode, last.data || { ok: false, error: '调试台没有返回可读取的内容' }),
-      });
-    }
+    const results = [{ title: '', presentation }];
     showPresentation(results);
-    if (last?.data) fillInspector(last, started);
+    const totalMs = performance.now() - started;
+    setResponseTime(`响应时间 ${formatResponseTime(totalMs)}`);
+    if (last?.data) fillInspector(last, started, totalMs);
   } catch {
     showPresentation([{ presentation: { kind: 'error', text: '无法连接本机调试台' } }]);
+    setResponseTime(`响应时间 ${formatResponseTime(performance.now() - started)}`);
   } finally {
     ui.send.disabled = false;
   }
 }
 
-function fillInspector(result, started) {
+function fillInspector(result, started, totalMs) {
   const data = result.data;
   ui.inspector.open = true;
   ui.requestBody.textContent = previewBody(result.body);
+  const shownMs = totalMs == null ? (data?.elapsedMs ?? (performance.now() - started)) : totalMs;
   if (!data || data.ok === false) {
     ui.status.textContent = '失败';
-    ui.elapsed.textContent = data?.elapsedMs == null ? `${Math.round(performance.now() - started)} ms` : `${data.elapsedMs} ms`;
+    ui.elapsed.textContent = formatResponseTime(shownMs);
     ui.requestLine.textContent = data?.request ? `${data.request.method} ${data.request.url}` : '—';
     ui.responseHeaders.textContent = '—';
     ui.responseBody.textContent = data?.error || '请求失败';
     return;
   }
   ui.status.textContent = `HTTP ${data.status}${data.statusText ? ` ${data.statusText}` : ''}`;
-  ui.elapsed.textContent = `${data.elapsedMs} ms`;
+  ui.elapsed.textContent = formatResponseTime(shownMs);
   ui.requestLine.textContent = data.request ? `${data.request.method} ${data.request.url}` : '—';
   ui.responseHeaders.textContent = formatHeaders(data.headers);
   ui.responseBody.textContent = data.body === '' ? '（空）' : data.body;
@@ -408,9 +518,10 @@ function loadSession() {
     const data = JSON.parse(raw);
     if (typeof data.baseUrl === 'string' && data.baseUrl.trim()) fields.baseUrl.value = data.baseUrl;
     if (typeof data.apiKey === 'string') fields.apiKey.value = data.apiKey;
-    if (typeof data.voice === 'string' && data.voice) fields.voice.value = data.voice;
+    if (typeof data.voice === 'string') fields.voice.value = usableVoice(data.voice);
     if (data.chosen && typeof data.chosen === 'object') Object.assign(chosen, data.chosen);
-    if (TABS.some((tab) => tab.id === data.mode)) mode = data.mode;
+    const visible = new Set(['chat', 'image', 'video', 'speech']);
+    if (visible.has(data.mode)) mode = data.mode;
   } catch {
     // Private mode or a broken store: keep the values in this page only.
   }
@@ -525,10 +636,6 @@ ui.file.addEventListener('change', () => {
   ui.file.value = '';
 });
 
-document.querySelector('#random-seed').addEventListener('click', () => {
-  fields.seed.value = String(Math.floor(Math.random() * 1_000_000_000));
-});
-
 for (const button of document.querySelectorAll('.size')) {
   button.addEventListener('click', () => {
     for (const item of document.querySelectorAll('.size')) {
@@ -536,16 +643,5 @@ for (const button of document.querySelectorAll('.size')) {
     }
   });
 }
-
-ui.addCompare.addEventListener('click', () => {
-  if (compareSelect) {
-    compareSelect.focus();
-    return;
-  }
-  compareSelect = document.createElement('select');
-  compareSelect.id = 'compare-model';
-  ui.compareWrap.appendChild(compareSelect);
-  refillCompare();
-});
 
 boot();

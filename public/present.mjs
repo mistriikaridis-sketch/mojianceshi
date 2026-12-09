@@ -34,12 +34,38 @@ export function presentResult(mode, upstream) {
     return { kind: 'video', url };
   }
   if (mode === 'speech') {
-    const url = mediaSource(upstream, 'audio');
+    const url = mediaSource(upstream, 'audio') || redirectLocation(upstream);
     if (!url) return { kind: 'error', text: '没有收到可播放的音频' };
     return { kind: 'audio', url };
   }
   const text = extractAssistantText(upstream.body || '');
   return { kind: 'text', text: text || '（空）' };
+}
+
+
+function redirectLocation(upstream) {
+  const status = Number(upstream.status);
+  if (!(status >= 300 && status < 400)) return '';
+  const headers = Array.isArray(upstream.headers) ? upstream.headers : [];
+  for (const header of headers) {
+    if (String(header?.name || '').toLowerCase() === 'location' && /^https?:\/\//i.test(String(header.value || ''))) {
+      return String(header.value);
+    }
+  }
+  return '';
+}
+
+function hexAudioDataUrl(value) {
+  const clean = String(value || '').trim();
+  if (clean.length < 32 || clean.length % 2 || !/^[0-9a-fA-F]+$/.test(clean)) return '';
+  const bytes = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < bytes.length; i += 1) bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return `data:audio/mpeg;base64,${btoa(binary)}`;
 }
 
 function mediaSource(upstream, kind) {
@@ -78,19 +104,30 @@ function findMedia(value, kind, depth = 0) {
   const keys = kind === 'image'
     ? ['image_url', 'url', 'image']
     : kind === 'video'
-      ? ['video_url', 'url', 'video']
+      ? ['video_url', 'result_url', 'url', 'video']
       : ['audio_url', 'url', 'audio'];
 
+  const seen = new Set();
   for (const key of keys) {
+    seen.add(key);
     const raw = value[key];
     if (typeof raw === 'string' && (raw.startsWith(`data:${kind}/`) || /^https?:\/\//i.test(raw))) {
       return raw;
+    }
+    if (kind === 'audio' && typeof raw === 'string') {
+      const hex = hexAudioDataUrl(raw);
+      if (hex) return hex;
     }
     if (raw && typeof raw === 'object') {
       const nested = findMedia(raw, kind, depth + 1);
       if (nested) return nested;
       if (typeof raw.url === 'string' && /^https?:\/\//i.test(raw.url)) return raw.url;
     }
+  }
+  for (const [key, raw] of Object.entries(value)) {
+    if (seen.has(key) || raw == null || typeof raw !== 'object') continue;
+    const nested = findMedia(raw, kind, depth + 1);
+    if (nested) return nested;
   }
   return '';
 }
